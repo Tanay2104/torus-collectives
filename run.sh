@@ -1,0 +1,165 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT="$(pwd)"
+cd "$ROOT"
+source "$ROOT/.venv/bin/activate"
+
+DIMS="4 4"
+BANDWIDTHS="50 50"
+LATENCIES="100 100"
+COLL_SIZE_MB=1
+COLL_SIZE_BYTES=1048576
+NPU_COUNT=1
+CSV_FILE="results.csv"
+SIM_TIMEOUT_SECONDS=${SIM_TIMEOUT_SECONDS:-600}
+RUN_DIR="$ROOT/output"
+
+export PYTHONPATH="$ROOT/tools/collectiveapi/msccl-tools:$ROOT:$ROOT/astra-sim:$ROOT/astra-sim/extern/graph_frontend${PYTHONPATH:+:$PYTHONPATH}"
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+  --dims)
+    DIMS=$2
+    shift 2
+    ;;
+  --bandwidths)
+    BANDWIDTHS=$2
+    shift 2
+    ;;
+  --latencies)
+    LATENCIES=$2
+    shift 2
+    ;;
+  --coll-size)
+    COLL_SIZE_MB=$2
+    COLL_SIZE_BYTES=$(($COLL_SIZE_MB * 1048576))
+    shift 2
+    ;;
+  --coll-size-bytes)
+    COLL_SIZE_BYTES=$2
+    COLL_SIZE_MB=$((COLL_SIZE_BYTES / 1048576))
+    shift 2
+    ;;
+  --csv)
+    CSV_FILE=$2
+    shift 2
+    ;;
+  -h | --help)
+    echo 'Usage: ./run.sh [--dims "4 4"] [--bandwidths "50 50"] [--latencies "100 100"] [--coll-size MiB | --coll-size-bytes BYTES] [--csv FILE]'
+    exit 0
+    ;;
+  *)
+    echo "Unknown argument: $1" >&2
+    exit 2
+    ;;
+  esac
+done
+
+for dim in $DIMS; do
+  NPU_COUNT=$((NPU_COUNT * dim))
+done
+
+mkdir -p "$RUN_DIR/scratch" "$RUN_DIR/workload" \
+  "$RUN_DIR/spst-torus-et" "$RUN_DIR/forestcoll-torus-et"
+PREFIX_XML="$RUN_DIR/torus"
+
+printf 'Config: dims=[%s] bandwidths=[%s] GB/s per link latencies=[%s] ns/hop npus=%s coll-size=%s bytes (%s MiB)\n' \
+  "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$NPU_COUNT" "$COLL_SIZE_BYTES" "$COLL_SIZE_MB"
+
+python "$ROOT/tools/solve.py" \
+  --dims $DIMS --bandwidths $BANDWIDTHS --prefix "$PREFIX_XML" \
+  --latencies $LATENCIES --coll-size-mb "$COLL_SIZE_MB" \
+  --lowerer msccldsl
+
+PROTO_DIR="$ROOT/astra-sim/extern/graph_frontend/chakra/schema/protobuf"
+PROTO_OUT="$RUN_DIR/python/chakra/schema/protobuf"
+PROTO_ASTRA_OUT="$RUN_DIR/python/extern/graph_frontend/chakra/schema/protobuf"
+mkdir -p "$PROTO_OUT"
+python -m grpc_tools.protoc \
+  --proto_path="$PROTO_DIR" \
+  --python_out="$PROTO_OUT" \
+  "$PROTO_DIR/et_def.proto"
+mkdir -p "$PROTO_ASTRA_OUT"
+cp "$PROTO_OUT/et_def_pb2.py" "$PROTO_ASTRA_OUT/"
+export PYTHONPATH="$RUN_DIR/python:$PYTHONPATH"
+
+python "$ROOT/tools/collectiveapi/chakra_converter/et_converter.py" \
+  --input_filename "$PREFIX_XML-spst.xml" \
+  --output_filename "$RUN_DIR/spst-torus-et/spst-torus" \
+  --log_filename "$RUN_DIR/spst-converter.log"
+python "$ROOT/tools/collectiveapi/chakra_converter/et_converter.py" \
+  --input_filename "$PREFIX_XML-forestcoll.xml" \
+  --output_filename "$RUN_DIR/forestcoll-torus-et/forestcoll-torus" \
+  --log_filename "$RUN_DIR/forestcoll-converter.log"
+python "$ROOT/tools/gen_physical_topo.py" \
+  --dims $DIMS --bandwidths $BANDWIDTHS --latencies $LATENCIES \
+  --output "$RUN_DIR/topo.txt"
+python "$ROOT/tools/gen_logical_topo.py" \
+  --dims $DIMS \
+  --output "$RUN_DIR/logical.json"
+
+printf '0\n' >"$RUN_DIR/scratch/flow.txt"
+
+{
+  echo "$NPU_COUNT"
+  for ((rank = 0; rank < NPU_COUNT; rank++)); do printf '%s ' "$rank"; done
+  echo
+} >"$RUN_DIR/scratch/trace.txt"
+
+# Upstream ASTRA-Sim writes under all_gather/<npus>npus_<MB>MB from its cwd.
+(
+  cd "$RUN_DIR/workload"
+  python "$ROOT/astra-sim/examples/workload/microbenchmarks/generator_scripts/all_gather.py" \
+    --npus-count "$NPU_COUNT" --coll-size "$COLL_SIZE_MB"
+)
+WORKLOAD="$RUN_DIR/workload/all_gather/${NPU_COUNT}npus_${COLL_SIZE_MB}MB/all_gather"
+
+for algorithm in spst forestcoll; do
+  sed \
+    -e "s|@OUTPUT_DIR@|$RUN_DIR|g" \
+    -e "s|scratch/mix.tr|scratch/$algorithm-mix.tr|g" \
+    -e "s|scratch/fct.txt|scratch/$algorithm-fct.txt|g" \
+    -e "s|scratch/pfc.txt|scratch/$algorithm-pfc.txt|g" \
+    -e "s|scratch/qlen.txt|scratch/$algorithm-qlen.txt|g" \
+    "$ROOT/settings/config.txt.in" >"$RUN_DIR/config-$algorithm.txt"
+done
+sed "s|@OUTPUT_DIR@|$RUN_DIR|g" "$ROOT/settings/system-spst.json.in" >"$RUN_DIR/system-spst.json"
+sed "s|@OUTPUT_DIR@|$RUN_DIR|g" "$ROOT/settings/system-forestcoll.json.in" >"$RUN_DIR/system-forestcoll.json"
+
+NS_SIMULATOR="$ROOT/astra-sim/extern/network_backend/ns-3/build/scratch/ns3.42-AstraSimNetwork-default"
+
+run_ns_simulator() {
+  local system_config=$1 network_config=$2 log_file=$3
+  (
+    cd "$RUN_DIR"
+    timeout "${SIM_TIMEOUT_SECONDS}s" "$NS_SIMULATOR" \
+      --workload-configuration="$WORKLOAD" \
+      --system-configuration="$RUN_DIR/$system_config" \
+      --network-configuration="$RUN_DIR/$network_config" \
+      --logical-topology-configuration=$RUN_DIR/logical.json \
+      --remote-memory-configuration="$ROOT/settings/no_mem_expansion.json" \
+      >"$RUN_DIR/$log_file"
+  )
+}
+
+run_ns_simulator system-spst.json config-spst.txt spst-ns3.log &
+SPST_PID=$!
+run_ns_simulator system-forestcoll.json config-forestcoll.txt forestcoll-ns3.log &
+FORESTCOLL_PID=$!
+wait "$SPST_PID"
+wait "$FORESTCOLL_PID"
+
+get_max_wall_time() {
+  awk '/Wall time:/ && $NF + 0 > max {max=$NF + 0} END {if (max > 0) print max}' "$1"
+}
+SPST_NS3_TIME=$(get_max_wall_time "$RUN_DIR/spst-ns3.log")
+FORESTCOLL_NS3_TIME=$(get_max_wall_time "$RUN_DIR/forestcoll-ns3.log")
+
+printf 'NS3\n\tSPST: %s cycles\n\tForestColl: %s cycles\n' "$SPST_NS3_TIME" "$FORESTCOLL_NS3_TIME"
+
+if [[ ! -f "$CSV_FILE" ]]; then
+  echo 'algorithm,sim_backend,dims,bandwidths,latencies,collsize,time' >"$CSV_FILE"
+fi
+printf 'spst,ns3,"%s","%s","%s",%s,%s\n' "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$SPST_NS3_TIME" >>"$CSV_FILE"
+printf 'forestcoll,ns3,"%s","%s","%s",%s,%s\n' "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$FORESTCOLL_NS3_TIME" >>"$CSV_FILE"

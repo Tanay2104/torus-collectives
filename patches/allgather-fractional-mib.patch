@@ -1,0 +1,58 @@
+diff --git a/examples/workload/microbenchmarks/generator_scripts/all_gather.py b/examples/workload/microbenchmarks/generator_scripts/all_gather.py
+--- a/examples/workload/microbenchmarks/generator_scripts/all_gather.py
++++ b/examples/workload/microbenchmarks/generator_scripts/all_gather.py
+@@ -13,24 +13,26 @@
+ from extern.graph_frontend.chakra.src.third_party.utils.protolib import encodeMessage as encode_message
+ 
+ 
+-def generate_all_gather(npus_count: int, coll_size: int, path='./') -> None:
++def generate_all_gather(npus_count: int, coll_size: float, path='./') -> None:
+     """
+     Generate All-Gather ET files.
+     
+     Args:
+         npus_count (int): Number of NPUs.
+-        coll_size (int): Size of the collective (in MB).
++        coll_size (float): Size of the collective (in MB).
+         path (str): Path to store the generated ET files.
+     """
+     
+     # path to store the generated ET files
+     coll_name = "all_gather"
+-    et_path = os.path.join(path, coll_name, f"{npus_count}npus_{coll_size}MB")
++    coll_size = float(coll_size)
++    size_label = f"{coll_size:g}"
++    et_path = os.path.join(path, coll_name, f"{npus_count}npus_{size_label}MB")
+     if not os.path.exists(et_path):
+         os.makedirs(et_path)
+         
+     # coll size in bytes
+-    coll_size_bytes = coll_size * 1024 * 1024  # convert MB to bytes
++    coll_size_bytes = int(coll_size * 1024 * 1024)  # convert MB to bytes
+     
+     # generate ET files
+     node_id = 0
+@@ -45,7 +47,7 @@
+             # ET node body
+             node = ChakraNode()
+             node.id = node_id
+-            node.name = f"{coll_name}_{npus_count}npus_{coll_size}MB"
++            node.name = f"{coll_name}_{npus_count}npus_{size_label}MB"
+             node.type = COMM_COLL_NODE
+             node.attr.append(ChakraAttr(name="is_cpu_op", bool_val=False))
+             node.attr.append(ChakraAttr(name="comm_type", int64_val=ALL_GATHER))
+@@ -62,12 +64,12 @@
+     # parse command line arguments
+     parser = argparse.ArgumentParser()
+     parser.add_argument("--npus-count", type=int)
+-    parser.add_argument("--coll-size", type=int)
++    parser.add_argument("--coll-size", type=float)
+     args = parser.parse_args()
+     
+     # values from the command line
+     npus_count = int(args.npus_count)
+-    coll_size = int(args.coll_size)
++    coll_size = float(args.coll_size)
+     assert npus_count > 0
+     assert coll_size > 0
+     

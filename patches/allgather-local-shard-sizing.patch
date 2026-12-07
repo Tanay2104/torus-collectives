@@ -1,0 +1,69 @@
+diff --git a/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.cc b/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.cc
+index 9fae539..59712ab 100644
+--- a/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.cc
++++ b/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.cc
+@@ -6,6 +6,8 @@ LICENSE file in the root directory of this source tree.
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
++
+ #include "astra-sim/common/Logging.hh"
+ #include "astra-sim/system/RecvPacketEventHandlerData.hh"
+ #include "astra-sim/system/SendPacketEventHandlerData.hh"
+@@ -78,7 +80,7 @@ uint64_t CustomAlgorithm::get_msg_size(shared_ptr<Chakra::FeederV3::ETFeederNode
+     int total_chunk_cnt = get_total_chunk_cnt(node);
+     int num_involved_npus = this->sys->all_sys.size();
+     if (this->comm_group != nullptr) {
+-        int num_involved_npus = this->comm_group->involved_NPUs.size();
++        num_involved_npus = this->comm_group->involved_NPUs.size();
+     }
+ 
+     // Custom collective generated with old converter. 
+@@ -100,6 +102,43 @@ uint64_t CustomAlgorithm::get_msg_size(shared_ptr<Chakra::FeederV3::ETFeederNode
+         return comm_size;
+     }
+ 
++    if (this->comType == ComType::All_Gather) {
++        if (num_involved_npus <= 0 || total_chunk_cnt <= 0 ||
++            total_chunk_cnt % num_involved_npus != 0) {
++            throw std::runtime_error(
++                "AllGather total chunk count must be positive and divisible "
++                "by its rank count");
++        }
++        if (msg_chunk_idx < 0 || msg_chunk_cnt <= 0) {
++            throw std::runtime_error(
++                "AllGather message has an invalid chunk range");
++        }
++
++        // AllGather's workload size is the local input shard. The custom ET's
++        // chunk offsets index the collective-wide output buffer, whose chunks
++        // are laid out as one equal-sized shard region per rank.
++        const uint64_t chunks_per_shard =
++            static_cast<uint64_t>(total_chunk_cnt / num_involved_npus);
++        const uint64_t first_chunk =
++            static_cast<uint64_t>(msg_chunk_idx) % chunks_per_shard;
++        const uint64_t chunk_count = static_cast<uint64_t>(msg_chunk_cnt);
++        if (first_chunk + chunk_count > chunks_per_shard) {
++            throw std::runtime_error(
++                "AllGather message chunk range crosses a shard boundary");
++        }
++
++        // Partition each rank's shard into base-byte chunks. Any tail bytes
++        // belong to the first chunks of every shard, so a message's size is
++        // the sum over its exact contiguous range.
++        const uint64_t base_size = coll_comm_size / chunks_per_shard;
++        const uint64_t remainder = coll_comm_size % chunks_per_shard;
++        const uint64_t extra_end = std::min(
++            first_chunk + chunk_count, remainder);
++        const uint64_t extra_bytes =
++            extra_end > first_chunk ? extra_end - first_chunk : 0;
++        return base_size * chunk_count + extra_bytes;
++    }
++
+     // Very unlikely this is a valid case. Don't implement for now.
+     if (total_chunk_cnt % num_involved_npus != 0) {
+         logger->error("Node {} of custom algorithm with filename {} has total number of chunks ({}) not divisible by involved NPUs ({}).",
+-- 
+2.56.0
+
