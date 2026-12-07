@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     ;;
   --coll-size)
     COLL_SIZE_MB=$2
-    COLL_SIZE_BYTES=$(($COLL_SIZE_MB * 1048576))
+    COLL_SIZE_BYTES=$(awk -v mib="$COLL_SIZE_MB" 'BEGIN { printf "%.0f", mib * 1048576 }')
     shift 2
     ;;
   --coll-size-bytes)
@@ -120,7 +120,7 @@ printf '0\n' >"$RUN_DIR/scratch/flow.txt"
   python "$ROOT/astra-sim/examples/workload/microbenchmarks/generator_scripts/all_gather.py" \
     --npus-count "$NPU_COUNT" --coll-size "$COLL_SIZE_MB"
 )
-WORKLOAD="$RUN_DIR/workload/all_gather/${NPU_COUNT}npus_${COLL_SIZE_MB}MB/all_gather"
+WORKLOAD="$RUN_DIR/workload/all_gather/${NPU_COUNT}npus_$(printf '%g' "$COLL_SIZE_MB")MB/all_gather"
 
 for algorithm in spst forestcoll native-ring; do
   sed \
@@ -161,6 +161,7 @@ run_ns_simulator system-forestcoll.json config-forestcoll.txt forestcoll-ns3.log
 FORESTCOLL_PID=$!
 run_ns_simulator system-native-ring.json config-native-ring.txt native-ring-ns3.log &
 NATIVE_RING_PID=$!
+
 wait "$SPST_PID"
 wait "$FORESTCOLL_PID"
 wait "$NATIVE_RING_PID"

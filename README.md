@@ -1,0 +1,3 @@
+# Torus collectives
+
+This repo contains the implementation of an shortest path tree based all-gather algorithm, a MSCCL based lowerer from tree schedules to the MSCCL XML, and the simulation, comparison alongside forestcoll and ASTRA's built-in per-dimension ring algorithms. For starting a simulation, first do `./setup.sh`, followed by `./build.sh`, and `run.sh` to run the three algorithms on various dimensions, bandwidths, latencies and collective sizes. Use `./sweep.sh` for sweeping various values. Results for a `4x4` torus are already present in results/4x4/results.csv. For continuing other simulation, copy all calculated results into `./results.csv`, and then start sweep. This allows the script to skip over already done simulations.
