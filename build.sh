@@ -3,8 +3,8 @@
 ROOT="$(pwd)"
 source "$ROOT/.venv/bin/activate"
 
-if [[ "$(python3 --version)" != Python\ 3.12.* ]]; then
-  echo "Need Python 3.12"
+if [[ "$(python3 --version)" != Python\ 3.12.* && "$(python3 --version)" != Python\ 3.13.* ]]; then
+  echo "Need Python 3.13"
   exit 1
 fi
 
