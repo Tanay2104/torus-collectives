@@ -13,7 +13,7 @@ COLL_SIZE_BYTES=1048576
 NPU_COUNT=1
 CSV_FILE="results.csv"
 SIM_TIMEOUT_SECONDS=${SIM_TIMEOUT_SECONDS:-600}
-RUN_DIR="$ROOT/output"
+RUNS_DIR=${RUNS_DIR:-"$ROOT/runs"}
 
 export PYTHONPATH="$ROOT/tools/collectiveapi/msccl-tools:$ROOT:$ROOT/astra-sim:$ROOT/astra-sim/extern/graph_frontend${PYTHONPATH:+:$PYTHONPATH}"
 
@@ -60,17 +60,24 @@ for dim in $DIMS; do
   NPU_COUNT=$((NPU_COUNT * dim))
 done
 
+mkdir -p "$RUNS_DIR"
+RUN_DIR=$(mktemp -d "$RUNS_DIR/run-XXXXXX")
 mkdir -p "$RUN_DIR/scratch" "$RUN_DIR/workload" \
   "$RUN_DIR/spst-torus-et" "$RUN_DIR/forestcoll-torus-et"
 PREFIX_XML="$RUN_DIR/torus"
 
+printf 'Run files: %s\n' "$RUN_DIR"
 printf 'Config: dims=[%s] bandwidths=[%s] GB/s per link latencies=[%s] ns/hop npus=%s coll-size=%s bytes (%s MiB)\n' \
   "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$NPU_COUNT" "$COLL_SIZE_BYTES" "$COLL_SIZE_MB"
 
-python "$ROOT/tools/solve.py" \
-  --dims $DIMS --bandwidths $BANDWIDTHS --prefix "$PREFIX_XML" \
-  --latencies $LATENCIES --coll-size-mb "$COLL_SIZE_MB" \
-  --lowerer msccldsl
+(
+  cd "$RUN_DIR"
+  python "$ROOT/tools/solve.py" \
+    --dims $DIMS \
+    --bandwidths $BANDWIDTHS \
+    --latencies $LATENCIES \
+    --coll-size-mb "$COLL_SIZE_MB"
+)
 
 PROTO_DIR="$ROOT/astra-sim/extern/graph_frontend/chakra/schema/protobuf"
 PROTO_OUT="$RUN_DIR/python/chakra/schema/protobuf"
@@ -115,7 +122,7 @@ printf '0\n' >"$RUN_DIR/scratch/flow.txt"
 )
 WORKLOAD="$RUN_DIR/workload/all_gather/${NPU_COUNT}npus_${COLL_SIZE_MB}MB/all_gather"
 
-for algorithm in spst forestcoll; do
+for algorithm in spst forestcoll native-ring; do
   sed \
     -e "s|@OUTPUT_DIR@|$RUN_DIR|g" \
     -e "s|scratch/mix.tr|scratch/$algorithm-mix.tr|g" \
@@ -126,6 +133,11 @@ for algorithm in spst forestcoll; do
 done
 sed "s|@OUTPUT_DIR@|$RUN_DIR|g" "$ROOT/settings/system-spst.json.in" >"$RUN_DIR/system-spst.json"
 sed "s|@OUTPUT_DIR@|$RUN_DIR|g" "$ROOT/settings/system-forestcoll.json.in" >"$RUN_DIR/system-forestcoll.json"
+DIM_COUNT=$(wc -w <<<"$DIMS")
+RING_IMPL=$(printf '"ring", %.0s' $(seq 1 "$DIM_COUNT"))
+RING_IMPL=${RING_IMPL%, }
+sed -e "s|@OUTPUT_DIR@|$RUN_DIR|g" -e "s|@RING_IMPL@|$RING_IMPL|g" \
+  "$ROOT/settings/system-native-ring.json.in" >"$RUN_DIR/system-native-ring.json"
 
 NS_SIMULATOR="$ROOT/astra-sim/extern/network_backend/ns-3/build/scratch/ns3.42-AstraSimNetwork-default"
 
@@ -147,19 +159,25 @@ run_ns_simulator system-spst.json config-spst.txt spst-ns3.log &
 SPST_PID=$!
 run_ns_simulator system-forestcoll.json config-forestcoll.txt forestcoll-ns3.log &
 FORESTCOLL_PID=$!
+run_ns_simulator system-native-ring.json config-native-ring.txt native-ring-ns3.log &
+NATIVE_RING_PID=$!
 wait "$SPST_PID"
 wait "$FORESTCOLL_PID"
+wait "$NATIVE_RING_PID"
 
 get_max_wall_time() {
   awk '/Wall time:/ && $NF + 0 > max {max=$NF + 0} END {if (max > 0) print max}' "$1"
 }
 SPST_NS3_TIME=$(get_max_wall_time "$RUN_DIR/spst-ns3.log")
 FORESTCOLL_NS3_TIME=$(get_max_wall_time "$RUN_DIR/forestcoll-ns3.log")
+NATIVE_RING_NS3_TIME=$(get_max_wall_time "$RUN_DIR/native-ring-ns3.log")
 
-printf 'NS3\n\tSPST: %s cycles\n\tForestColl: %s cycles\n' "$SPST_NS3_TIME" "$FORESTCOLL_NS3_TIME"
+printf 'NS3\n\tSPST: %s cycles\n\tForestColl: %s cycles\n\tNative ring: %s cycles\n' \
+  "$SPST_NS3_TIME" "$FORESTCOLL_NS3_TIME" "$NATIVE_RING_NS3_TIME"
 
 if [[ ! -f "$CSV_FILE" ]]; then
   echo 'algorithm,sim_backend,dims,bandwidths,latencies,collsize,time' >"$CSV_FILE"
 fi
 printf 'spst,ns3,"%s","%s","%s",%s,%s\n' "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$SPST_NS3_TIME" >>"$CSV_FILE"
 printf 'forestcoll,ns3,"%s","%s","%s",%s,%s\n' "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$FORESTCOLL_NS3_TIME" >>"$CSV_FILE"
+printf 'native_ring,ns3,"%s","%s","%s",%s,%s\n' "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$NATIVE_RING_NS3_TIME" >>"$CSV_FILE"

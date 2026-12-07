@@ -1,5 +1,0 @@
-algorithm,sim_backend,dims,bandwidths,latencies,collsize,time
-spst,ns3,"4 4","50 50","100 100",1,152880
-forestcoll,ns3,"4 4","50 50","100 100",1,216931
-spst,ns3,"4 4","50 50","100 100",1,152880
-forestcoll,ns3,"4 4","50 50","100 100",1,216931

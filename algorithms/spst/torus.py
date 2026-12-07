@@ -17,19 +17,38 @@ TieDirections = tuple[bool, ...]
 SCHEDULE_MEMORY_BUDGET = 16 * 1024**3
 BASE_CHUNK_METADATA_BYTES = 8
 MAX_RATE_LOSS = Fraction(1, 100)
-
+ASTRA_INT32_MAX = 2**31 - 1
 __all__ = ["torus_topology", "solve_spst", "rank_schedule"]
 
 
 # The main exported function.
 def solve_spst(G, compute_nodes):
-    model = TorusModel(tuple(compute_nodes), G.dimensions, G.arc_capacities)
+    model = TorusModel(
+        tuple(compute_nodes),
+        _get_dimensions_from_graph(G),
+        _get_arc_capacities_from_graph(G),
+    )
     solver = TorusPackingSolver(model)
     plan = solver.solve()
     U_spst, Cs_spst = solver.chunk_counts_for_plan(plan)
     k_spst = sum(Cs_spst[0, index] for index in range(len(plan.active_templates)))
     Ts_spst = solver.ranked_tree_provider(plan)
     return (U_spst, k_spst), (Ts_spst, Cs_spst)
+
+
+def _get_dimensions_from_graph(G):
+    nodes = tuple(G.nodes)
+    return tuple(max(node[dim] for node in nodes) + 1 for dim in range(len(nodes[0])))
+
+
+def _get_arc_capacities_from_graph(G):
+    dimensions = _get_dimensions_from_graph(G)
+    capacities = [None] * len(dimensions)
+    for src, dst, data in G.edges(data=True):
+        dim = next(i for i, (a, b) in enumerate(zip(src, dst)) if a != b)
+        if capacities[dim] is None:
+            capacities[dim] = data["capacity"]
+    return tuple(capacities)
 
 
 def _outgoing_arcs_per_vertex(ring_size: int) -> int:
