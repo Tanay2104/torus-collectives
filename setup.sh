@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-# 1. Verify C++ build prerequisites (OS-agnostic check with optional auto-install)
+# 1. Verify C++ build prerequisites
 check_cxx_deps() {
   local missing=()
   command -v cmake >/dev/null 2>&1 || missing+=("cmake")
@@ -21,20 +21,9 @@ check_cxx_deps() {
     return 0
   fi
 
-  echo "Missing C++ build dependencies: ${missing[*]}"
-  local SUDO=""
-  [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
-
-  if command -v apt-get >/dev/null 2>&1; then
-    $SUDO apt-get update -qq && $SUDO apt-get install -y -qq cmake protobuf-compiler libprotobuf-dev libboost-all-dev
-  elif command -v dnf >/dev/null 2>&1; then
-    $SUDO dnf install -y cmake protobuf-compiler protobuf-devel boost-devel
-  elif command -v brew >/dev/null 2>&1; then
-    brew install cmake protobuf boost
-  else
-    echo "Error: Please install CMake, protoc, Protobuf C++ headers, and Boost via your system package manager or module system."
-    exit 1
-  fi
+  echo "Missing C++ build dependencies: ${missing[*]}" >&2
+  echo "Install them with your system package manager or module system, then rerun ./setup.sh." >&2
+  exit 1
 }
 
 check_cxx_deps
@@ -42,14 +31,14 @@ check_cxx_deps
 # 2. Ensure Python 3.12 virtual environment exists via uv (cross-platform, no root needed)
 if [ ! -d "$ROOT/.venv" ]; then
   if ! command -v uv >/dev/null 2>&1; then
-    curl -LsSf https://astral.sh | sh
+    curl -LsSf https://astral.sh/uv/install.sh | sh
     export PATH="$HOME/.local/bin:$PATH"
   fi
   uv venv --python 3.12 "$ROOT/.venv"
 fi
 
 # 3. Clone repositories and submodules (rewriting git@github.com: to HTTPS without altering global git config)
-GIT_HTTPS=(git -c url."https://github.com".insteadOf="git@github.com:")
+GIT_HTTPS=(git -c url."https://github.com/".insteadOf="git@github.com:")
 
 while IFS=',' read -r name relpath url revision; do
   [ -z "$name" ] && continue
@@ -61,6 +50,18 @@ while IFS=',' read -r name relpath url revision; do
   "${GIT_HTTPS[@]}" -C "$ROOT/$relpath" checkout --detach "$revision"
   "${GIT_HTTPS[@]}" -C "$ROOT/$relpath" submodule update --init --recursive
 done <"$ROOT/dependencies.lock"
+
+# Preserve tree identity and origin in OptCCL's processed schedule JSON; the
+# MSCCL importer uses both fields to replay the dependency DAG.
+OPTCCL_DIR="$ROOT/optccl-upstream"
+if ! grep -Fq 'mapped_origin = ec.shift_fn(o, i)' "$OPTCCL_DIR/optccl/process_results.py"; then
+  if git -C "$OPTCCL_DIR" apply --check "$ROOT/patches/optccl-preserve-tree-origin.patch"; then
+    git -C "$OPTCCL_DIR" apply "$ROOT/patches/optccl-preserve-tree-origin.patch"
+  else
+    echo "Cannot apply the OptCCL schedule metadata patch at the pinned revision." >&2
+    exit 1
+  fi
+fi
 
 # 4. Apply ASTRA-sim PR & patches (skipping if already applied)
 echo "Applying PR #343 to ASTRA-sim"

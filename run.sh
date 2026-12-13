@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
     ;;
   --coll-size-bytes)
     COLL_SIZE_BYTES=$2
-    COLL_SIZE_MB=$((COLL_SIZE_BYTES / 1048576))
+    COLL_SIZE_MB=$(python -c 'from decimal import Decimal; import sys; print(format(Decimal(sys.argv[1])/Decimal(1048576), "f"))' "$COLL_SIZE_BYTES")
     shift 2
     ;;
   --csv)
@@ -63,12 +63,29 @@ done
 mkdir -p "$RUNS_DIR"
 RUN_DIR=$(mktemp -d "$RUNS_DIR/run-XXXXXX")
 mkdir -p "$RUN_DIR/scratch" "$RUN_DIR/workload" \
-  "$RUN_DIR/spst-torus-et" "$RUN_DIR/forestcoll-torus-et"
+  "$RUN_DIR/spst-torus-et" "$RUN_DIR/forestcoll-torus-et" \
+  "$RUN_DIR/optccl-torus-et"
 PREFIX_XML="$RUN_DIR/torus"
 
 printf 'Run files: %s\n' "$RUN_DIR"
 printf 'Config: dims=[%s] bandwidths=[%s] GB/s per link latencies=[%s] ns/hop npus=%s coll-size=%s bytes (%s MiB)\n' \
   "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$NPU_COUNT" "$COLL_SIZE_BYTES" "$COLL_SIZE_MB"
+
+OPTCCL_TOPOLOGY="$RUN_DIR/optccl-topology.json"
+OPTCCL_CONFIG="$RUN_DIR/optccl.toml"
+OPTCCL_RESULT="$RUN_DIR/optccl-result.json"
+read -r -a DIM_ARRAY <<<"$DIMS"
+read -r -a BW_ARRAY <<<"$BANDWIDTHS"
+python "$ROOT/tools/torus_topo_to_optccl_topo.py" --dims "${DIM_ARRAY[@]}" \
+  --bandwidths "${BW_ARRAY[@]}" --output "$OPTCCL_TOPOLOGY"
+OPTCCL_TOTAL_KIB=$(((COLL_SIZE_BYTES + 1023) / 1024))
+OPTCCL_CHUNK_KIB=$((OPTCCL_TOTAL_KIB / 128))
+((OPTCCL_CHUNK_KIB < 1)) && OPTCCL_CHUNK_KIB=1
+GRB_LICENSE_FILE=${GRB_LICENSE_FILE:-"$HOME/gurobi.lic"} \
+  "$ROOT/.venv/bin/optccl" run all_gather "$OPTCCL_TOPOLOGY" 1 \
+  --config "$OPTCCL_CONFIG" --write-schedule -o "$OPTCCL_RESULT"
+python "$ROOT/tools/optccl_schedule_to_msccl.py" \
+  "$OPTCCL_RESULT" "$RUN_DIR/torus-optccl.xml"
 
 (
   cd "$RUN_DIR"
@@ -94,11 +111,18 @@ export PYTHONPATH="$RUN_DIR/python:$PYTHONPATH"
 python "$ROOT/tools/collectiveapi/chakra_converter/et_converter.py" \
   --input_filename "$PREFIX_XML-spst.xml" \
   --output_filename "$RUN_DIR/spst-torus-et/spst-torus" \
-  --log_filename "$RUN_DIR/spst-converter.log"
+  --log_filename "$RUN_DIR/spst-converter.log" &
 python "$ROOT/tools/collectiveapi/chakra_converter/et_converter.py" \
   --input_filename "$PREFIX_XML-forestcoll.xml" \
   --output_filename "$RUN_DIR/forestcoll-torus-et/forestcoll-torus" \
-  --log_filename "$RUN_DIR/forestcoll-converter.log"
+  --log_filename "$RUN_DIR/forestcoll-converter.log" &
+python "$ROOT/tools/collectiveapi/chakra_converter/et_converter.py" \
+  --input_filename "$RUN_DIR/torus-optccl.xml" \
+  --output_filename "$RUN_DIR/optccl-torus-et/optccl-torus" \
+  --log_filename "$RUN_DIR/optccl-converter.log" &
+
+wait
+
 python "$ROOT/tools/gen_physical_topo.py" \
   --dims $DIMS --bandwidths $BANDWIDTHS --latencies $LATENCIES \
   --output "$RUN_DIR/topo.txt"
@@ -114,7 +138,7 @@ printf '0\n' >"$RUN_DIR/scratch/flow.txt"
   echo
 } >"$RUN_DIR/scratch/trace.txt"
 
-# Upstream ASTRA-Sim writes under all_gather/<npus>npus_<MB>MB from its cwd.
+# ASTRA-Sim's fractional-MiB patch keeps the requested byte count for this workload.
 (
   cd "$RUN_DIR/workload"
   python "$ROOT/astra-sim/examples/workload/microbenchmarks/generator_scripts/all_gather.py" \
@@ -131,6 +155,17 @@ for algorithm in spst forestcoll native-ring; do
     -e "s|scratch/qlen.txt|scratch/$algorithm-qlen.txt|g" \
     "$ROOT/settings/config.txt.in" >"$RUN_DIR/config-$algorithm.txt"
 done
+sed \
+  -e "s|@OUTPUT_DIR@|$RUN_DIR|g" \
+  -e 's|/spst-torus-et/spst-torus|/optccl-torus-et/optccl-torus|' \
+  "$ROOT/settings/system-spst.json.in" >"$RUN_DIR/system-optccl.json"
+sed \
+  -e "s|@OUTPUT_DIR@|$RUN_DIR|g" \
+  -e 's|scratch/mix.tr|scratch/optccl-mix.tr|g' \
+  -e 's|scratch/fct.txt|scratch/optccl-fct.txt|g' \
+  -e 's|scratch/pfc.txt|scratch/optccl-pfc.txt|g' \
+  -e 's|scratch/qlen.txt|scratch/optccl-qlen.txt|g' \
+  "$ROOT/settings/config.txt.in" >"$RUN_DIR/config-optccl.txt"
 sed "s|@OUTPUT_DIR@|$RUN_DIR|g" "$ROOT/settings/system-spst.json.in" >"$RUN_DIR/system-spst.json"
 sed "s|@OUTPUT_DIR@|$RUN_DIR|g" "$ROOT/settings/system-forestcoll.json.in" >"$RUN_DIR/system-forestcoll.json"
 DIM_COUNT=$(wc -w <<<"$DIMS")
@@ -161,10 +196,13 @@ run_ns_simulator system-forestcoll.json config-forestcoll.txt forestcoll-ns3.log
 FORESTCOLL_PID=$!
 run_ns_simulator system-native-ring.json config-native-ring.txt native-ring-ns3.log &
 NATIVE_RING_PID=$!
+run_ns_simulator system-optccl.json config-optccl.txt optccl-ns3.log &
+OPTCCL_PID=$!
 
 wait "$SPST_PID"
 wait "$FORESTCOLL_PID"
 wait "$NATIVE_RING_PID"
+wait "$OPTCCL_PID"
 
 get_max_wall_time() {
   awk '/Wall time:/ && $NF + 0 > max {max=$NF + 0} END {if (max > 0) print max}' "$1"
@@ -172,9 +210,11 @@ get_max_wall_time() {
 SPST_NS3_TIME=$(get_max_wall_time "$RUN_DIR/spst-ns3.log")
 FORESTCOLL_NS3_TIME=$(get_max_wall_time "$RUN_DIR/forestcoll-ns3.log")
 NATIVE_RING_NS3_TIME=$(get_max_wall_time "$RUN_DIR/native-ring-ns3.log")
+OPTCCL_NS3_TIME=$(get_max_wall_time "$RUN_DIR/optccl-ns3.log")
 
 printf 'NS3\n\tSPST: %s cycles\n\tForestColl: %s cycles\n\tNative ring: %s cycles\n' \
   "$SPST_NS3_TIME" "$FORESTCOLL_NS3_TIME" "$NATIVE_RING_NS3_TIME"
+printf '\tOptCCL dependency replay: %s cycles\n' "$OPTCCL_NS3_TIME"
 
 if [[ ! -f "$CSV_FILE" ]]; then
   echo 'algorithm,sim_backend,dims,bandwidths,latencies,collsize,time' >"$CSV_FILE"
@@ -182,3 +222,5 @@ fi
 printf 'spst,ns3,"%s","%s","%s",%s,%s\n' "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$SPST_NS3_TIME" >>"$CSV_FILE"
 printf 'forestcoll,ns3,"%s","%s","%s",%s,%s\n' "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$FORESTCOLL_NS3_TIME" >>"$CSV_FILE"
 printf 'native_ring,ns3,"%s","%s","%s",%s,%s\n' "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$NATIVE_RING_NS3_TIME" >>"$CSV_FILE"
+printf 'optccl_dependency_replay,ns3,"%s","%s","%s",%s,%s\n' \
+  "$DIMS" "$BANDWIDTHS" "$LATENCIES" "$COLL_SIZE_MB" "$OPTCCL_NS3_TIME" >>"$CSV_FILE"

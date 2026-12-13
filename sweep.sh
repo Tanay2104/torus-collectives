@@ -1,37 +1,8 @@
 #!/bin/bash
-# sweep-parallel.sh – Parallel grid sweep over DIMS × BANDWIDTHS × LATENCIES × COLL_SIZES.
-#
-# Same sweep as sweep.sh, but each configuration is one
-# job, and up to --jobs jobs run at once. ns-3 is single-threaded per run, so the
-# speedup comes from running many configurations side by side.
-#
-#   ./sweep-parallel.sh                     # jobs = number of cores
-#   ./sweep-parallel.sh --jobs 8            # pick the number of parallel jobs
-#   ./sweep-parallel.sh --csv /path/out.csv # custom output file
-#   ./sweep-parallel.sh --big-first         # run the largest collectives first
-#   ./sweep-parallel.sh --dry-run           # print what would run, don't execute
-#
-# CHOOSING --jobs: each ASTRA-sim run needs RAM. Measure one large config with
-#   /usr/bin/time -v bash run.sh ...    (look at "Maximum resident set size")
-# then use jobs <= min(cores, total_RAM / peak_RAM_per_run). Too many jobs gets runs
-# OOM-killed, which looks like random failures.
-#
-# HOW IT AVOIDS RACES: workers never write the shared CSV. Each job writes its own
-# shard CSV; shards are merged into the main CSV (via sweep-results.py merge) by this
-# script alone, at startup (leftovers from an interrupted run), and again at exit,
-# including on Ctrl-C. Re-running the script resumes where it left off.
-# Pure bash + awk: no Python helper. The merge writes a temp file and renames it, so
-# the main CSV is never left truncated.
-# Per-job output goes to <csv>.logs/job-N.log instead of being interleaved.
-#
-# If SIM_TIMEOUT_SECONDS matters for your large configs, export it before running;
-# workers inherit it.
+# sweep.sh – Parallel grid sweep over DIMS × BANDWIDTHS × LATENCIES × COLL_SIZES.
 
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# ── sweep space (edit these) ──────────────────────────────────────────────────
-# Bandwidths are decimal GB/s per directed torus link; latencies are ns per hop.
 
 DIMS_LIST=(
   "4 4"
@@ -57,17 +28,54 @@ LATENCIES_LIST=(
   "10000 10000"
 )
 
+# sizes in MiB
 COLL_SIZE_LIST=(
-  # Existing sizes in MiB.
   1
   4
   16
   64
-  # 1 KiB, 16 KiB, and 256 KiB expressed exactly as MiB.
   0.0009765625
   0.015625
   0.25
 )
+
+# For 3D:
+
+# DIMS_LIST=(
+#   "4 4 4"
+#   "4 4 8"
+# )
+#
+# BANDWIDTHS_LIST=(
+#   "10 10 10"
+#   "50 50 50"
+#   "100 100 100"
+#   "1000 1000 1000"
+#
+#   "100 100 50"
+#   "100 50 50"
+#   "100 100 10"
+#   "100 10 10"
+#   "100 50 10"
+# )
+#
+# LATENCIES_LIST=(
+#   "10" "10" "10"
+#   "100 100 100"
+#   "1000 1000 1000"
+#   "5000 5000 5000"
+#   "10000 10000 10000"
+# )
+#
+# COLL_SIZE_LIST=(
+#   0.0009765625 # 1 KiB
+#   0.015625     # 16 KiB
+#   0.25         # 256 KiB
+#   1            # 1 MiB
+#   4            # 4 MiB
+#   16           # 16 MiB
+#   64           # 64 MiB
+# )
 
 # ── options ───────────────────────────────────────────────────────────────────
 CSV_FILE="$SCRIPT_DIR/results.csv"

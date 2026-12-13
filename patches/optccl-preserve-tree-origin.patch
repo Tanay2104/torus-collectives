@@ -1,0 +1,16 @@
+diff --git a/optccl/process_results.py b/optccl/process_results.py
+index 4b1e149..e8e1042 100644
+--- a/optccl/process_results.py
++++ b/optccl/process_results.py
+@@ -535,8 +535,10 @@ def collect_wfq_scheds(scheds, chunk_size, ECs, expand=True):
+ 
+                         mapped_switches = [ec.shift_fn(sw, i) for sw in switches]
+                         mapped_dests = {ec.shift_fn(dest, i) for dest in dests}
++                        mapped_origin = ec.shift_fn(o, i)
+                         full_schedule[step][mapped_edge].append(
+-                            (chunk_no, chunk_size, mapped_switches, mapped_dests)
++                            (chunk_no, chunk_size, mapped_switches, mapped_dests,
++                             tree_id, mapped_origin)
+                         )
+ 
+     return full_schedule
