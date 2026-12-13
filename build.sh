@@ -35,4 +35,4 @@ cd "$NS3_DIR"
   networkx \
   "$ROOT/astra-sim/extern/graph_frontend/chakra" \
   "$ROOT/tools/collectiveapi/msccl-tools" \
-  "$ROOT/optccl-upstream"
+  "$ROOT/algorithms/optccl"

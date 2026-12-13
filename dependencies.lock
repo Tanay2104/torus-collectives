@@ -1,4 +1,4 @@
 ForestColl,algorithms/forestcoll,https://github.com/liangyuRain/ForestColl.git,d7bd6a94e443e218aa26f319cbe22c70fe16921f
 ASTRA-Sim,astra-sim,https://github.com/astra-sim/astra-sim.git,4ce9ecfe746a3ee5fe47559a11d91644d641fa7f
 Collective API,tools/collectiveapi,https://github.com/astra-sim/collectiveapi.git,e1c2ef6b435e01cbf3675af5e38225c5113ba56a
-OptCCL,optccl-upstream,https://github.com/ml-collectives/optccl.git,ce7c899f4b015d39259ccbade1fbcbd4afb05bde
+OptCCL,algorithms/optccl,https://github.com/ml-collectives/optccl.git,ce7c899f4b015d39259ccbade1fbcbd4afb05bde

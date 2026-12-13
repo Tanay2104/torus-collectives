@@ -2,6 +2,8 @@ __pycache__/
 /output/
 astra-sim/
 algorithms/forestcoll/
+algorithms/optccl/
 tools/collectiveapi
 runs/
 results.csv
+tmp/

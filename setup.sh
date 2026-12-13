@@ -53,7 +53,7 @@ done <"$ROOT/dependencies.lock"
 
 # Preserve tree identity and origin in OptCCL's processed schedule JSON; the
 # MSCCL importer uses both fields to replay the dependency DAG.
-OPTCCL_DIR="$ROOT/optccl-upstream"
+OPTCCL_DIR="$ROOT/algorithms/optccl"
 if ! grep -Fq 'mapped_origin = ec.shift_fn(o, i)' "$OPTCCL_DIR/optccl/process_results.py"; then
   if git -C "$OPTCCL_DIR" apply --check "$ROOT/patches/optccl-preserve-tree-origin.patch"; then
     git -C "$OPTCCL_DIR" apply "$ROOT/patches/optccl-preserve-tree-origin.patch"

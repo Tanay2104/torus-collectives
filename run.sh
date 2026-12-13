@@ -74,6 +74,8 @@ printf 'Config: dims=[%s] bandwidths=[%s] GB/s per link latencies=[%s] ns/hop np
 OPTCCL_TOPOLOGY="$RUN_DIR/optccl-topology.json"
 OPTCCL_CONFIG="$RUN_DIR/optccl.toml"
 OPTCCL_RESULT="$RUN_DIR/optccl-result.json"
+OPTCCL_LOG="$RUN_DIR/optccl.log"
+OPTCCL_CACHE_DIR="${TMPDIR:-/tmp}/torus-collectives-optccl-cache"
 read -r -a DIM_ARRAY <<<"$DIMS"
 read -r -a BW_ARRAY <<<"$BANDWIDTHS"
 python "$ROOT/tools/torus_topo_to_optccl_topo.py" --dims "${DIM_ARRAY[@]}" \
@@ -81,9 +83,27 @@ python "$ROOT/tools/torus_topo_to_optccl_topo.py" --dims "${DIM_ARRAY[@]}" \
 OPTCCL_TOTAL_KIB=$(((COLL_SIZE_BYTES + 1023) / 1024))
 OPTCCL_CHUNK_KIB=$((OPTCCL_TOTAL_KIB / 128))
 ((OPTCCL_CHUNK_KIB < 1)) && OPTCCL_CHUNK_KIB=1
-GRB_LICENSE_FILE=${GRB_LICENSE_FILE:-"$HOME/gurobi.lic"} \
+cat >"$OPTCCL_CONFIG" <<SETTINGS
+[algorithm]
+time_steps = 4
+n_workers = 1
+
+[output]
+total_data_size = $OPTCCL_TOTAL_KIB
+uniform_chunk_size = $OPTCCL_CHUNK_KIB
+step_schedule_K = 400
+expand_schedule_symmetry = true
+
+[topology]
+topology_cache_dir = "$OPTCCL_CACHE_DIR"
+SETTINGS
+if ! GRB_LICENSE_FILE=${GRB_LICENSE_FILE:-"$HOME/gurobi.lic"} \
   "$ROOT/.venv/bin/optccl" run all_gather "$OPTCCL_TOPOLOGY" 1 \
-  --config "$OPTCCL_CONFIG" --write-schedule -o "$OPTCCL_RESULT"
+  --config "$OPTCCL_CONFIG" --write-schedule -o "$OPTCCL_RESULT" \
+  >"$OPTCCL_LOG" 2>&1; then
+  cat "$OPTCCL_LOG" >&2
+  exit 1
+fi
 python "$ROOT/tools/optccl_schedule_to_msccl.py" \
   "$OPTCCL_RESULT" "$RUN_DIR/torus-optccl.xml"
 
