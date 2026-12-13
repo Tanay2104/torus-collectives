@@ -78,6 +78,10 @@ OPTCCL_LOG="$RUN_DIR/optccl.log"
 OPTCCL_CACHE_DIR="${TMPDIR:-/tmp}/torus-collectives-optccl-cache"
 read -r -a DIM_ARRAY <<<"$DIMS"
 read -r -a BW_ARRAY <<<"$BANDWIDTHS"
+OPTCCL_TIME_STEPS=0
+for dim in "${DIM_ARRAY[@]}"; do
+  OPTCCL_TIME_STEPS=$((OPTCCL_TIME_STEPS + dim / 2))
+done
 python "$ROOT/tools/torus_topo_to_optccl_topo.py" --dims "${DIM_ARRAY[@]}" \
   --bandwidths "${BW_ARRAY[@]}" --output "$OPTCCL_TOPOLOGY"
 OPTCCL_TOTAL_KIB=$(((COLL_SIZE_BYTES + 1023) / 1024))
@@ -85,7 +89,7 @@ OPTCCL_CHUNK_KIB=$((OPTCCL_TOTAL_KIB / 128))
 ((OPTCCL_CHUNK_KIB < 1)) && OPTCCL_CHUNK_KIB=1
 cat >"$OPTCCL_CONFIG" <<SETTINGS
 [algorithm]
-time_steps = 4
+time_steps = $OPTCCL_TIME_STEPS
 n_workers = 1
 
 [output]

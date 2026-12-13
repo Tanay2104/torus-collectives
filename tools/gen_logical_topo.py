@@ -7,8 +7,9 @@ p.add_argument("--output", required=True)
 
 args = p.parse_args()
 
-# Convert ints to strings to match your Bash script's ["4", "4"] format
-str_dims = [str(d) for d in args.dims]
+# ASTRA numbers logical dimension strides from the innermost dimension
+# (stride 1), while the physical topology generator accepts outermost first.
+str_dims = [str(d) for d in reversed(args.dims)]
 data = {"logical-dims": str_dims}
 
 with open(args.output, "w") as f:
