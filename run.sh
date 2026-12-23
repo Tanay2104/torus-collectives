@@ -10,10 +10,14 @@ BANDWIDTHS="50 50"
 LATENCIES="100 100"
 COLL_SIZE_MB=1
 COLL_SIZE_BYTES=1048576
+PIPELINE_Q=""
+CHANNELS=""
 NPU_COUNT=1
 CSV_FILE="results.csv"
 SIM_TIMEOUT_SECONDS=${SIM_TIMEOUT_SECONDS:-600}
 RUNS_DIR=${RUNS_DIR:-"$ROOT/runs"}
+RATE_RETRY_MAX=5
+RATE_RETRY_FACTOR=1.05
 
 export PYTHONPATH="$ROOT/tools/collectiveapi/msccl-tools:$ROOT:$ROOT/astra-sim:$ROOT/astra-sim/extern/graph_frontend${PYTHONPATH:+:$PYTHONPATH}"
 
@@ -41,12 +45,20 @@ while [[ $# -gt 0 ]]; do
     COLL_SIZE_MB=$(python -c 'from decimal import Decimal; import sys; print(format(Decimal(sys.argv[1])/Decimal(1048576), "f"))' "$COLL_SIZE_BYTES")
     shift 2
     ;;
+  --pipeline-q)
+    PIPELINE_Q=$2
+    shift 2
+    ;;
+  --channels)
+    CHANNELS=$2
+    shift 2
+    ;;
   --csv)
     CSV_FILE=$2
     shift 2
     ;;
   -h | --help)
-    echo 'Usage: ./run.sh [--dims "4 4"] [--bandwidths "50 50"] [--latencies "100 100"] [--coll-size MiB | --coll-size-bytes BYTES] [--csv FILE]'
+    echo 'Usage: ./run.sh [--dims "4 4"] [--bandwidths "50 50"] [--latencies "100 100"] [--coll-size MiB | --coll-size-bytes BYTES] [--pipeline-q Q] [--channels N] [--csv FILE]'
     exit 0
     ;;
   *)
@@ -55,6 +67,23 @@ while [[ $# -gt 0 ]]; do
     ;;
   esac
 done
+
+if [[ -n "$PIPELINE_Q" && ! "$PIPELINE_Q" =~ ^[1-9][0-9]*$ ]]; then
+  echo "--pipeline-q must be a positive integer (got '$PIPELINE_Q')" >&2
+  exit 2
+fi
+if [[ -n "$CHANNELS" && ! "$CHANNELS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "--channels must be a positive integer (got '$CHANNELS')" >&2
+  exit 2
+fi
+
+SOLVE_Q_ARGS=()
+if [[ -n "$PIPELINE_Q" ]]; then
+  SOLVE_Q_ARGS+=(--pipeline-q "$PIPELINE_Q")
+fi
+if [[ -n "$CHANNELS" ]]; then
+  SOLVE_Q_ARGS+=(--channels "$CHANNELS")
+fi
 
 for dim in $DIMS; do
   NPU_COUNT=$((NPU_COUNT * dim))
@@ -85,17 +114,23 @@ done
 python "$ROOT/tools/torus_topo_to_optccl_topo.py" --dims "${DIM_ARRAY[@]}" \
   --bandwidths "${BW_ARRAY[@]}" --output "$OPTCCL_TOPOLOGY"
 OPTCCL_TOTAL_KIB=$(((COLL_SIZE_BYTES + 1023) / 1024))
-OPTCCL_CHUNK_KIB=$((OPTCCL_TOTAL_KIB / 128))
+OPTCCL_CHUNK_DIV=${OPTCCL_CHUNK_DIV:-128}
+OPTCCL_CHUNK_KIB=$((OPTCCL_TOTAL_KIB / OPTCCL_CHUNK_DIV))
 ((OPTCCL_CHUNK_KIB < 1)) && OPTCCL_CHUNK_KIB=1
+OPTCCL_STEP_SCHEDULE_K=${OPTCCL_STEP_SCHEDULE_K:-20}
 cat >"$OPTCCL_CONFIG" <<SETTINGS
 [algorithm]
 time_steps = $OPTCCL_TIME_STEPS
 n_workers = 1
 
+[solver]
+rate_retry_max = $RATE_RETRY_MAX
+rate_retry_factor = $RATE_RETRY_FACTOR
+
 [output]
 total_data_size = $OPTCCL_TOTAL_KIB
 uniform_chunk_size = $OPTCCL_CHUNK_KIB
-step_schedule_K = 400
+step_schedule_K = $OPTCCL_STEP_SCHEDULE_K
 expand_schedule_symmetry = true
 
 [topology]
@@ -117,7 +152,8 @@ python "$ROOT/tools/optccl_schedule_to_msccl.py" \
     --dims $DIMS \
     --bandwidths $BANDWIDTHS \
     --latencies $LATENCIES \
-    --coll-size-mb "$COLL_SIZE_MB"
+    --coll-size-mb "$COLL_SIZE_MB" \
+    "${SOLVE_Q_ARGS[@]}"
 )
 
 PROTO_DIR="$ROOT/astra-sim/extern/graph_frontend/chakra/schema/protobuf"

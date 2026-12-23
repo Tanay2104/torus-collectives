@@ -80,6 +80,19 @@ if git -C "$ROOT/astra-sim" apply --check "$ROOT/patches/allgather-fractional-mi
   git -C "$ROOT/astra-sim" apply "$ROOT/patches/allgather-fractional-mib.patch"
 fi
 
+echo "Applying custom collective type patch to ASTRA-sim"
+CUSTOM_ALGORITHM="$ROOT/astra-sim/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.cc"
+if grep -Fq 'this->comType = collective_type;' "$CUSTOM_ALGORITHM" &&
+  grep -Fq 'collective_type, int pos_in_comm' "$ROOT/astra-sim/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.hh" &&
+  grep -Fq 'data_size, collective_type, queue_id' "$ROOT/astra-sim/astra-sim/system/Sys.cc"; then
+  echo "Custom collective type patch is already applied"
+elif git -C "$ROOT/astra-sim" apply --check "$ROOT/patches/astra-custom-algorithm-collective-type.patch"; then
+  git -C "$ROOT/astra-sim" apply "$ROOT/patches/astra-custom-algorithm-collective-type.patch"
+else
+  echo "Cannot apply the custom collective type patch at the pinned ASTRA-Sim revision." >&2
+  exit 1
+fi
+
 # 5. Allow NS-3 build inside root-only containers (e.g. Docker / Colab)
 NS3_SCRIPT="$ROOT/astra-sim/extern/network_backend/ns-3/ns3"
 if [ "$(id -u)" -eq 0 ] && [ -f "$NS3_SCRIPT" ]; then

@@ -1,0 +1,46 @@
+--- a/astra-sim/system/Sys.cc
++++ b/astra-sim/system/Sys.cc
+@@ -997,7 +997,8 @@
+         return vn;
+     } else if (collective_impl->type == CollectiveImplType::CustomCollectiveImpl) {
+         string filename = ((CustomCollectiveImpl*)collective_impl)->filename;
+-        CollectivePhase vn(this, queue_id, new CustomAlgorithm(filename, id, data_size, queue_id, comm_group, this));
++        CollectivePhase vn(this, queue_id, new CustomAlgorithm(
++            filename, id, data_size, collective_type, queue_id, comm_group, this));
+         return vn;
+     } else {
+         LoggerFactory::get_logger("system")->critical(
+--- a/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.cc
++++ b/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.cc
+@@ -20,7 +20,9 @@
+ 
+ typedef ChakraProtoMsg::NodeType ChakraNodeType;
+ 
+-CustomAlgorithm::CustomAlgorithm(std::string et_filename, int id, uint64_t data_size, int pos_in_comm, CommunicatorGroup* comm_group, Sys* sys) : Algorithm() {
++CustomAlgorithm::CustomAlgorithm(std::string et_filename, int id, uint64_t data_size,
++                                 ComType collective_type, int pos_in_comm,
++                                 CommunicatorGroup* comm_group, Sys* sys) : Algorithm() {
+     try {
+         et_filename = et_filename + "." + to_string(pos_in_comm) + ".et";
+         this->et_feeder = new Chakra::FeederV3::ETFeeder(et_filename);
+@@ -37,6 +39,7 @@
+     }
+     this->id = id;
+     this->data_size = data_size;
++    this->comType = collective_type;
+     this->sys = sys;
+ }
+ 
+--- a/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.hh
++++ b/astra-sim/system/astraccl/custom_collectives/CustomAlgorithm.hh
+@@ -35,7 +35,9 @@
+  */
+ class CustomAlgorithm : public Algorithm {
+   public:
+-    CustomAlgorithm(std::string et_filename, int id, uint64_t data_size, int pos_in_comm, CommunicatorGroup* comm_group, Sys* sys);
++    CustomAlgorithm(std::string et_filename, int id, uint64_t data_size,
++                    ComType collective_type, int pos_in_comm,
++                    CommunicatorGroup* comm_group, Sys* sys);
+ 
+     // Runs the collective algorithm. This function is only called once to start
+     // the algorithm.

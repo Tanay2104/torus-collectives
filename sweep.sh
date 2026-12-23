@@ -144,9 +144,9 @@ gen_jobs() {
   done
 }
 
-# Is this config finished in the CSV?  Prints "<custom> <ring>" as yes/no words.
-#   custom = spst and forestcoll each present on both analytical and ns3 (4 rows)
-#   ring   = native_ring present on ns3; run.sh produces all five rows.
+# Is this config finished in the CSV? Prints "<custom> <ring>" as yes/no words.
+#   custom = spst and forestcoll each present on ns3 (2 rows)
+#   ring   = native_ring present on ns3; run.sh also records OptCCL.
 # Fields are compared as exact strings, so sizes/dims must be written in the CSV the
 # same way as in the arrays above (e.g. 0.25, not 0.250). Optional quotes are ignored.
 config_status() {
@@ -158,13 +158,13 @@ config_status() {
   awk -F, -v d="$dims" -v b="$bw" -v l="$lat" -v c="$cs" '
     { for (i = 1; i <= NF; i++) gsub(/"/, "", $i) }
     ($3 "") == (d "") && ($4 "") == (b "") && ($5 "") == (l "") && ($6 "") == (c "") {
-      if (($1 == "spst" || $1 == "forestcoll") && ($2 == "analytical" || $2 == "ns3")) seen[$1 "," $2] = 1
+      if (($1 == "spst" || $1 == "forestcoll") && $2 == "ns3") seen[$1] = 1
       if ($1 == "native_ring" && $2 == "ns3") ring = 1
     }
     END {
       n = 0
       for (k in seen) n++
-      print (n == 4 ? "yes" : "no"), (ring ? "yes" : "no")
+      print (seen["spst"] && seen["forestcoll"] ? "yes" : "no"), (ring ? "yes" : "no")
     }' "$csv"
 }
 export -f config_status

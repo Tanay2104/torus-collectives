@@ -7,3 +7,5 @@ tools/collectiveapi
 runs/
 results.csv
 tmp/
+tools/compare_pipeline_q.py
+results.*

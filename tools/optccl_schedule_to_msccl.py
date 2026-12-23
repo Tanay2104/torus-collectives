@@ -134,6 +134,22 @@ def convert(result_path: Path, output_path: Path):
         ),
         key=lambda tx: (tx[0], _rank(tx[1]), tx[2], tx[3], _rank(tx[4]), _rank(tx[5])),
     )
+    # Assign channels round-robin per (step, src, dst), resetting at 0 for
+    # every step while preserving step order on each channel. Use the same
+    # hardware cap as SPST and ForestColl: min(32, 108 // (2 * degree)).
+    peers = defaultdict(set)
+    tx_per_step_edge = defaultdict(int)
+    for step, _root, _tid, _cid, src, dst in ordered:
+        peers[_rank(src)].add(_rank(dst))
+        tx_per_step_edge[step, _rank(src), _rank(dst)] += 1
+    degree = max(map(len, peers.values()), default=1)
+    max_tx_per_step_edge = max(tx_per_step_edge.values(), default=1)
+    hardware_cap = min(32, 108 // (2 * degree))
+    if hardware_cap < 1:
+        raise ValueError("topology degree exceeds the assumed threadblock budget")
+    channels_per_peer = min(max_tx_per_step_edge, hardware_cap)
+    next_slot = defaultdict(int)
+
     refs = {}
 
     with MSCCLProgram(
@@ -150,7 +166,7 @@ def convert(result_path: Path, output_path: Path):
                     _rank(root), Buffer.output, _rank(root) * k + local_index[root, cid]
                 )
 
-        for _step, root, tid, cid, src, dst in ordered:
+        for step, root, tid, cid, src, dst in ordered:
             key = (root, cid, src)
             if key not in refs:
                 raise ValueError(
@@ -159,8 +175,12 @@ def convert(result_path: Path, output_path: Path):
             dst_key = (root, cid, dst)
             if dst_key in refs:
                 continue
+            src_rank, dst_rank = _rank(src), _rank(dst)
+            channel = next_slot[step, src_rank, dst_rank] % channels_per_peer
+            next_slot[step, src_rank, dst_rank] += 1
             refs[dst_key] = refs[key].copy(
-                _rank(dst), Buffer.output, _rank(root) * k + local_index[root, cid]
+                dst_rank, Buffer.output, _rank(root) * k + local_index[root, cid],
+                ch=channel,
             )
         xml = ir_to_xml(
             __import__("msccl.language", fromlist=["_curr"])._curr().lower(),
@@ -170,6 +190,10 @@ def convert(result_path: Path, output_path: Path):
 
     if not valid:
         raise ValueError("MSCCL Check rejected schedule")
+    print(
+        f"{output_path.name}: per-peer channels={channels_per_peer} "
+        f"(max_tx_per_step_edge={max_tx_per_step_edge}, cap={hardware_cap}, degree={degree})"
+    )
     output_path.write_text(xml)
 
 
